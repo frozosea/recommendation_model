@@ -1,0 +1,25 @@
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtualenv
+.venv/
+venv/
+.venv_py313/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data / outputs (keep raw dataset in repo root: ml-100k/)
+data/interim/
+data/processed/
+outputs/
+reports/figures/
+
+skills/
