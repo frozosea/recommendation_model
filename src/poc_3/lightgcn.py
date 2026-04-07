@@ -17,6 +17,8 @@ class LightGCNConfig:
     epochs: int = 50
     steps_per_epoch: int | None = None
     seed: int = 42
+    neg_pop_ratio: float = 0.0
+    neg_pop_power: float = 0.75
 
 
 class LightGCN(nn.Module):
@@ -112,6 +114,9 @@ def sample_bpr_batch(
     user_pos: dict[int, list[int]],
     num_items: int,
     batch_size: int,
+    pop_items: np.ndarray | None,
+    pop_probs: np.ndarray | None,
+    neg_pop_ratio: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     users = rng.choice(np.array(list(user_pos.keys()), dtype=np.int32), size=batch_size, replace=True)
     pos = np.zeros((batch_size,), dtype=np.int32)
@@ -122,7 +127,10 @@ def sample_bpr_batch(
         pos[idx] = p
         seen = set(pos_items)
         while True:
-            j = int(rng.integers(1, num_items + 1))
+            if pop_items is not None and pop_probs is not None and float(rng.random()) < float(neg_pop_ratio):
+                j = int(rng.choice(pop_items, p=pop_probs))
+            else:
+                j = int(rng.integers(1, num_items + 1))
             if j not in seen:
                 neg[idx] = j
                 break
@@ -142,6 +150,19 @@ def train_lightgcn(
     opt = torch.optim.Adam(model.parameters(), lr=config.lr)
     model.train()
 
+    pop_items = None
+    pop_probs = None
+    if config.neg_pop_ratio > 0:
+        counts = np.zeros((num_items + 1,), dtype=np.float64)
+        for items in user_pos.values():
+            for it in items:
+                counts[int(it)] += 1.0
+        items = np.arange(1, num_items + 1, dtype=np.int32)
+        probs = (counts[1:] + 1.0) ** float(config.neg_pop_power)
+        probs = probs / probs.sum()
+        pop_items = items
+        pop_probs = probs.astype(np.float64)
+
     if config.steps_per_epoch is None:
         steps_per_epoch = max(1, int(sum(len(v) for v in user_pos.values()) / config.batch_size))
     else:
@@ -149,7 +170,15 @@ def train_lightgcn(
 
     for _epoch in range(config.epochs):
         for _ in range(steps_per_epoch):
-            u, p, n = sample_bpr_batch(rng, user_pos, num_items=num_items, batch_size=config.batch_size)
+            u, p, n = sample_bpr_batch(
+                rng,
+                user_pos,
+                num_items=num_items,
+                batch_size=config.batch_size,
+                pop_items=pop_items,
+                pop_probs=pop_probs,
+                neg_pop_ratio=float(config.neg_pop_ratio),
+            )
             users = torch.tensor(u, dtype=torch.long, device=device)
             pos = torch.tensor(p, dtype=torch.long, device=device)
             neg = torch.tensor(n, dtype=torch.long, device=device)

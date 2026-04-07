@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,8 @@ class SASRecConfig:
     num_neg: int = 1
     max_samples_per_user: int | None = None
     loss: str = "sampled_softmax"  # "bce" | "bpr" | "sampled_softmax"
+    normalize: bool = False
+    temperature: float = 1.0
 
 
 class SASRec(nn.Module):
@@ -70,9 +73,17 @@ class SASRec(nn.Module):
         h = self.forward(seq)
         last = h[:, -1, :]  # (B, D)
         item_vec = self.item_emb(items)  # (B, D) or (B, C, D)
+        if bool(self.config.normalize):
+            last = F.normalize(last, dim=-1)
+            item_vec = F.normalize(item_vec, dim=-1)
         if item_vec.dim() == 2:
-            return (last * item_vec).sum(dim=-1)
-        return torch.einsum("bd,bcd->bc", last, item_vec)
+            scores = (last * item_vec).sum(dim=-1)
+        else:
+            scores = torch.einsum("bd,bcd->bc", last, item_vec)
+        t = float(getattr(self.config, "temperature", 1.0))
+        if t <= 0:
+            t = 1.0
+        return scores / t
 
 
 def pad_left(seq: list[int], max_len: int) -> list[int]:
@@ -126,7 +137,13 @@ def recommend_sasrec(
     seq = torch.tensor([pad_left(history, model.config.max_len)], dtype=torch.long, device=device)
     h = model.forward(seq)[:, -1, :]  # (1,D)
     item_emb = model.item_emb.weight[: model.num_items + 1]  # (num_items+1,D)
-    scores = (item_emb @ h.squeeze(0)).detach().cpu().numpy()
+    if bool(model.config.normalize):
+        h = F.normalize(h, dim=-1)
+        item_emb = F.normalize(item_emb, dim=-1)
+    t = float(getattr(model.config, "temperature", 1.0))
+    if t <= 0:
+        t = 1.0
+    scores = ((item_emb @ h.squeeze(0)) / t).detach().cpu().numpy()
     scores[0] = -1e18
     for i in seen:
         if 0 <= i < len(scores):
