@@ -13,6 +13,7 @@ class SampledEvalConfig:
     k: int = 10
     num_neg: int = 99
     seed: int = 42
+    fixed_per_user: bool = True
 
 
 def sampled_ranking_eval(
@@ -26,7 +27,6 @@ def sampled_ranking_eval(
     score_fn(user_id, history, candidates) -> np.ndarray scores for candidates
     """
 
-    rng = np.random.default_rng(int(config.seed))
     hits = []
     ndcgs = []
     users = sorted(split.test.keys())
@@ -34,6 +34,13 @@ def sampled_ranking_eval(
         target = int(split.test[u])
         history = split.train[u] + [int(split.val[u])]
         seen = set(history) | {target}
+
+        # deterministic per-user negatives (stable across loops/sweeps)
+        if bool(config.fixed_per_user):
+            rng = np.random.default_rng(int(config.seed) + int(u) * 1_000_003)
+        else:
+            # global rng (still deterministic if user loop unchanged)
+            rng = np.random.default_rng(int(config.seed))
 
         negs: list[int] = []
         while len(negs) < int(config.num_neg):
@@ -49,4 +56,3 @@ def sampled_ranking_eval(
         ndcgs.append(ndcg_at_k(ranked, target, int(config.k)))
 
     return {"users": len(users), "hit@k": mean(hits), "ndcg@k": mean(ndcgs), "eval_neg": int(config.num_neg)}
-

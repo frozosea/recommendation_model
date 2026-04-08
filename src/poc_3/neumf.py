@@ -23,6 +23,7 @@ class NeuMFConfig:
     # negative sampling
     neg_pop_ratio: float = 0.0  # 0=uniform only, 1=pop only
     neg_pop_power: float = 0.75
+    neg_hard_ratio: float = 0.0  # 0=disable hard negatives
 
 
 class NeuMF(nn.Module):
@@ -85,12 +86,15 @@ class NeuMF(nn.Module):
 def sample_train_pairs(
     rng: np.random.Generator,
     user_pos: dict[int, list[int]],
+    user_seen: dict[int, set[int]] | None,
     num_items: int,
     batch_size: int,
     num_neg: int,
     pop_items: np.ndarray | None,
     pop_probs: np.ndarray | None,
     neg_pop_ratio: float,
+    hard_negs_by_user: dict[int, list[int]] | None,
+    neg_hard_ratio: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     users = rng.choice(np.array(list(user_pos.keys()), dtype=np.int32), size=batch_size, replace=True)
     pos_items = np.zeros((batch_size,), dtype=np.int32)
@@ -104,18 +108,37 @@ def sample_train_pairs(
 
     for b in range(batch_size):
         u = int(users[b])
-        seen = set(user_pos[u])
+        seen = user_seen.get(u, set()) if user_seen is not None else set(user_pos[u])
         i_out[b * (1 + num_neg)] = int(pos_items[b])
         y_out[b * (1 + num_neg)] = 1.0
         for j in range(num_neg):
-            while True:
-                if pop_items is not None and pop_probs is not None and float(rng.random()) < float(neg_pop_ratio):
+            # try hard -> pop -> uniform, with fallbacks
+            for _attempt in range(50):
+                r = float(rng.random())
+                it = None
+                if (
+                    hard_negs_by_user is not None
+                    and float(neg_hard_ratio) > 0.0
+                    and r < float(neg_hard_ratio)
+                    and (cand := hard_negs_by_user.get(u)) is not None
+                    and len(cand) > 0
+                ):
+                    it = int(rng.choice(np.asarray(cand, dtype=np.int32)))
+                elif pop_items is not None and pop_probs is not None and float(rng.random()) < float(neg_pop_ratio):
                     it = int(rng.choice(pop_items, p=pop_probs))
                 else:
                     it = int(rng.integers(1, num_items + 1))
+
                 if it not in seen:
-                    i_out[b * (1 + num_neg) + 1 + j] = it
+                    i_out[b * (1 + num_neg) + 1 + j] = int(it)
                     break
+            else:
+                # very unlikely; final uniform fallback
+                while True:
+                    it = int(rng.integers(1, num_items + 1))
+                    if it not in seen:
+                        i_out[b * (1 + num_neg) + 1 + j] = int(it)
+                        break
 
     return u_out, i_out, y_out
 
@@ -126,6 +149,9 @@ def train_neumf(
     num_items: int,
     config: NeuMFConfig,
     device: torch.device,
+    *,
+    user_seen: dict[int, set[int]] | None = None,
+    hard_negs_by_user: dict[int, list[int]] | None = None,
 ) -> NeuMF:
     torch.manual_seed(config.seed)
     rng = np.random.default_rng(config.seed)
@@ -159,12 +185,15 @@ def train_neumf(
             u, i, y = sample_train_pairs(
                 rng,
                 user_pos,
+                user_seen,
                 num_items=num_items,
                 batch_size=config.batch_size,
                 num_neg=config.num_neg,
                 pop_items=pop_items,
                 pop_probs=pop_probs,
                 neg_pop_ratio=float(config.neg_pop_ratio),
+                hard_negs_by_user=hard_negs_by_user,
+                neg_hard_ratio=float(config.neg_hard_ratio),
             )
             uu = torch.tensor(u, dtype=torch.long, device=device)
             ii = torch.tensor(i, dtype=torch.long, device=device)
